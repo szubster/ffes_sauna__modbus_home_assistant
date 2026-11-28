@@ -176,6 +176,11 @@ ATTR_CONTROLLER_STATUS: Final = "controller_status"
 ATTR_SOFTWARE_VERSION: Final = "software_version"
 ATTR_MODEL: Final = "model"
 
+# Firmware OTA feed (public WordPress REST API used by the FFES Sauna app)
+FIRMWARE_FEED_URL: Final = "https://ffes.pl/wp-json/wp/v2/firmware"
+FIRMWARE_CHECK_INTERVAL_HOURS: Final = 12
+FIRMWARE_REQUEST_TIMEOUT_SECONDS: Final = 15
+
 
 def get_supported_profile_numbers(controller_model: int) -> list[int]:
     """Return the profile numbers supported by the controller model."""
@@ -215,3 +220,100 @@ def minutes_to_hhmm(total_minutes: int) -> int:
     clamped = max(0, min(MAX_SESSION_MINUTES, int(total_minutes)))
     hours, minutes = divmod(clamped, 60)
     return hours * 100 + minutes
+
+
+def format_firmware_version(version: int | str | None) -> str | None:
+    """Format an FFES firmware version code (e.g. 161) as a dotted string ('1.61')."""
+    if version is None:
+        return None
+    if isinstance(version, str):
+        stripped = version.strip()
+        if not stripped:
+            return None
+        if "." in stripped:
+            parts = stripped.split(".")
+            if all(part.isdigit() for part in parts):
+                return stripped
+            return None
+        try:
+            version_int = int(stripped)
+        except ValueError:
+            return None
+    elif isinstance(version, bool):
+        return None
+    else:
+        try:
+            version_int = int(version)
+        except (TypeError, ValueError):
+            return None
+
+    if version_int <= 0:
+        return None
+    major, minor = divmod(version_int, 100)
+    return f"{major}.{minor:02d}"
+
+
+def parse_firmware_version_tuple(version: str | None) -> tuple[int, ...] | None:
+    """Parse a dotted or integer firmware version string into a comparable tuple."""
+    if not version:
+        return None
+    formatted = format_firmware_version(version)
+    if formatted is None:
+        return None
+    return tuple(int(part) for part in formatted.split("."))
+
+
+def parse_latest_firmware_release(payload: object) -> dict[str, object] | None:
+    """Select the newest valid firmware entry from the FFES WordPress REST feed."""
+    if not isinstance(payload, list):
+        return None
+
+    best_release: dict[str, object] | None = None
+    best_code = -1
+
+    for item in payload:
+        if not isinstance(item, dict):
+            continue
+        ota_info = item.get("ota_info")
+        if not isinstance(ota_info, dict):
+            continue
+
+        raw_version = ota_info.get("version")
+        download_url = ota_info.get("url")
+        if not isinstance(download_url, str) or not download_url.strip():
+            continue
+
+        try:
+            version_code = int(str(raw_version).strip())
+        except (TypeError, ValueError):
+            continue
+
+        if version_code <= 0 or version_code <= best_code:
+            continue
+
+        formatted = format_firmware_version(version_code)
+        if formatted is None:
+            continue
+
+        title_obj = item.get("title")
+        title = (
+            title_obj.get("rendered")
+            if isinstance(title_obj, dict) and isinstance(title_obj.get("rendered"), str)
+            else f"Firmware {formatted}"
+        )
+        md5 = ota_info.get("md5")
+        date = item.get("date")
+        page_url = item.get("link")
+
+        best_code = version_code
+        best_release = {
+            "version_code": version_code,
+            "version": formatted,
+            "title": title,
+            "download_url": download_url.strip(),
+            "page_url": page_url.strip() if isinstance(page_url, str) and page_url.strip() else None,
+            "md5": md5.strip() if isinstance(md5, str) and md5.strip() else None,
+            "date": date.strip() if isinstance(date, str) and date.strip() else None,
+        }
+
+    return best_release

@@ -58,6 +58,7 @@ PLATFORMS: list[Platform] = [
     Platform.NUMBER,
     Platform.BINARY_SENSOR,
     Platform.LIGHT,
+    Platform.UPDATE,
 ]
 
 
